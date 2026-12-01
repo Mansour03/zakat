@@ -6,7 +6,7 @@
 
 // 'sell' = سعر البيع (نفس الرقم الظاهر في عنوان isagha) | 'buy' = الشراء | 'mid' = المتوسط
 const PRICE_MODE = 'sell';
-const WORKER_VERSION = 'v3-2026-12-01';
+const WORKER_VERSION = 'v4-2026-12-01';
 
 const FRESH_TTL = 60;            // ثانية: نفس الرد يتكرر للمستخدمين لمدة دقيقة (يحمي الموقع المصدر)
 const LAST_GOOD_TTL = 7 * 86400; // آخر سعر ناجح يفضل محفوظ أسبوع
@@ -77,13 +77,15 @@ export default {
 /* ============================ بناء الأسعار ============================ */
 
 async function buildPrices(lastGood) {
-  const [goldR, curR, fxR] = await Promise.allSettled([fetchGold(), fetchCurrencies(), fetchCrossRates()]);
+  const [goldR, curR, fxR, gcR] = await Promise.allSettled([fetchGold(), fetchCurrencies(), fetchCrossRates(), fetchGoldGC()]);
 
   const errors = [];
-  [['gold', goldR], ['currencies', curR], ['crossRates', fxR]].forEach(([n, r]) => {
+  [['gold', goldR], ['currencies', curR], ['crossRates', fxR], ['goldBackup', gcR]].forEach(([n, r]) => {
     if (r.status === 'rejected') errors.push(n + ': ' + (r.reason && r.reason.message || r.reason));
   });
-  const gold = goldR.status === 'fulfilled' ? goldR.value : null;
+  let gold = goldR.status === 'fulfilled' ? goldR.value : null;
+  let goldSource = 'isagha';
+  if (!gold && gcR.status === 'fulfilled') { gold = gcR.value; goldSource = 'golden-circle'; }
   const cur  = curR.status  === 'fulfilled' ? curR.value  : null;
   const fx   = fxR.status   === 'fulfilled' ? fxR.value   : null;
 
@@ -98,14 +100,14 @@ async function buildPrices(lastGood) {
     ok: false, gold: null, rates: null, goldDetail: null, ratesDetail: null,
     asOf: new Date().toISOString(),
     sourceUpdated: (gold && gold.updatedText) || (cur && cur.updatedText) || null,
-    source: 'isagha', confidence: 'high',
+    source: 'isagha', goldSource, confidence: 'high',
     stale: false, goldStale: false, ratesStale: false, errors
   };
 
   if (gold) {
     out.gold = { k24: pick(gold.k24), k21: pick(gold.k21) };
     out.goldDetail = { k24: gold.k24, k21: gold.k21 };
-    if (gold.derived24) out.confidence = 'medium';
+    if (gold.derived24 || goldSource !== 'isagha') out.confidence = 'medium';
   }
   if (usd) {
     out.rates = { USD: round2(pick(usd)), EUR: eur ? round2(pick(eur)) : null, SAR: sar ? round2(pick(sar)) : null };
@@ -284,6 +286,27 @@ async function fetchGold() {
 
   const u = text.match(/آخر تحديث:\s*([^|]{4,60}?\d{1,2}:\d{2}\s*[صم])/);
   return { k24, k21, derived24, updatedText: u ? u[1].trim() : null };
+}
+
+// مصدر احتياطي: Golden Circle (سعر محلي مصري، قريب من iSagha). لو الصفحة بتتحمل بالـ JavaScript بس هيفشل بهدوء.
+async function fetchGoldGC() {
+  const html = await getText('https://golden-circle.net/en/prices', { 'Accept': 'text/html', 'Accept-Language': 'en,ar;q=0.9' });
+  const text = htmlToText(html);
+  const get = (k) => {
+    const re = new RegExp(k + '\\s*Karat\\s*[—–-]?\\s*(\\d[\\d,]*\\.?\\d*)\\s*EGP\\s*(\\d[\\d,]*\\.?\\d*)\\s*EGP', 'g');
+    for (const m of text.matchAll(re)) {
+      const a = num(m[1]), b = num(m[2]);
+      const sell = Math.max(a, b), buy = Math.min(a, b);
+      if (validGold(sell, buy)) return { sell, buy };
+    }
+    return null;
+  };
+  const k24 = get(24), k21 = get(21);
+  if (!k24 || !k21) throw new Error('golden-circle parse failed');
+  const ratio = k21.sell / k24.sell;
+  if (ratio < 0.84 || ratio > 0.91) throw new Error('golden-circle ratio check failed');
+  const u = text.match(/Last update:\s*([^|]{5,60}?(?:AM|PM))/i);
+  return { k24, k21, derived24: false, updatedText: u ? u[1].trim() : null };
 }
 
 function tableGold(text, karat) {
