@@ -583,38 +583,17 @@ body {
         </div>
       </div>
       <div class="lupd" id="savedTime"></div>
-      <button type="button" class="chart-jump-btn" onclick="jumpToChart()" data-i18n="jump_to_chart">📈 متابعة شارت تطور الثروة</button>
     </div>
   </div>
 
   <div class="section" id="tab-prices">
-    <div class="card chart-card-pro" id="chartCard">
-      <!-- Header: title + range pills -->
-      <div class="chart-header">
-        <span class="chart-title-txt" data-i18n="card_history">قيمة ثروتك عبر الزمن</span>
-        <div class="chart-ranges" id="chartRangeBtns">
-          <button type="button" class="range-btn"        data-range="7"   onclick="setChartRange('7', this)"   data-i18n="range_7d">أسبوع</button>
-          <button type="button" class="range-btn active" data-range="30"  onclick="setChartRange('30', this)"  data-i18n="range_30d">شهر</button>
-          <button type="button" class="range-btn"        data-range="90"  onclick="setChartRange('90', this)"  data-i18n="range_90d">3 شهور</button>
-          <button type="button" class="range-btn"        data-range="365" onclick="setChartRange('365', this)" data-i18n="range_365d">سنة</button>
-          <button type="button" class="range-btn"        data-range="all" onclick="setChartRange('all', this)" data-i18n="range_all">الكل</button>
-        </div>
+    <div class="card" id="historyCard">
+      <div class="card-title"><span class="dot"></span> <span data-i18n="card_day_total">إجمالي ثروتك في يوم معين</span></div>
+      <div class="input-group" style="margin-bottom:10px">
+        <label data-i18n="label_pick_day">اختر التاريخ</label>
+        <input type="date" id="histDate" onchange="renderHistoryDay()">
       </div>
-      <!-- Headline value + delta -->
-      <div id="chartBigNum" style="display:none">
-        <div class="chart-headline">
-          <div id="chartTotalVal" class="chart-total-val"></div>
-          <span id="chartDeltaBadge" class="chart-delta-txt"></span>
-        </div>
-        <div id="chartDateRange" class="chart-meta-line"></div>
-      </div>
-      <!-- Chart canvas -->
-      <div class="chart-canvas-wrap" id="chartCanvasWrap">
-        <canvas id="wealthChart"></canvas>
-      </div>
-      <!-- No data / single point message -->
-      <div class="stxt" id="chartMsg" style="margin-top:6px" data-i18n="chart_no_data">احفظ بياناتك ليبدأ تتبع مستوى ثروتك تلقائياً كل 24 ساعة</div>
-      <div class="chart-footnote" data-i18n="chart_footnote">تُحسب القيمة لحظياً بأسعار الصاغة والعملات المنشورة، وتُسجَّل لقطة جديدة تلقائياً كل 24 ساعة وعند تعديل أصولك.</div>
+      <div id="histResult"></div>
     </div>
     <div class="card">
       <div class="card-title"><span class="dot"></span> <span data-i18n="card_gold_prices">أسعار الذهب (جنيه/جرام)</span></div>
@@ -659,7 +638,6 @@ body {
   </div>
 </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
@@ -801,6 +779,15 @@ var I18N = {
   ah_suffix:           { ar:' هـ', en:' AH' },
 
   card_history:       { ar:'قيمة ثروتك عبر الزمن', en:'Your Wealth Over Time' },
+  card_day_total:     { ar:'إجمالي ثروتك في يوم معين', en:'Your total wealth on a given day' },
+  label_pick_day:     { ar:'اختر التاريخ', en:'Pick a date' },
+  hist_no_snap:       { ar:'مفيش تسجيل لإجمالي ثروتك في اليوم ده.', en:'No wealth record for this day.' },
+  hist_last_before:   { ar:'آخر تسجيل قبله كان في', en:'Last record before it was on' },
+  hist_vs_prev:       { ar:'التغيير عن آخر يوم مسجّل قبله', en:'Change vs previous recorded day' },
+  hist_vs_now:        { ar:'التغيير من اليوم ده لحد دلوقتي', en:'Change from that day until now' },
+  hist_live_note:     { ar:'القيمة الحالية بأسعار الآن (لسه ما اتسجلتش لقطة النهارده).', en:'Live value at current prices (today not recorded yet).' },
+  hist_deposit:       { ar:'ملحوظة: في اليوم ده اتضاف أصول (إيداع)، فالفرق مش من الأسعار بس.', en:'Note: assets were added that day, so the change is not only from prices.' },
+  hist_withdraw:      { ar:'ملحوظة: في اليوم ده اتسحبت أصول، فالفرق مش من الأسعار بس.', en:'Note: assets were withdrawn that day, so the change is not only from prices.' },
   range_7d:           { ar:'أسبوع', en:'1W' },
   range_30d:          { ar:'شهر', en:'1M' },
   range_90d:          { ar:'3 شهور', en:'3M' },
@@ -1532,26 +1519,12 @@ window.showTab = function(name,el) {
   document.querySelectorAll('.tab').forEach(function(t){ t.classList.remove('active'); });
   document.getElementById('tab-'+name).classList.add('active');
   if (el) el.classList.add('active');
-  // الشارت محتاج re-render لو التاب كان مخفي (canvas height=0)
-  if (name === 'prices') {
-    requestAnimationFrame(function() { renderChart(); });
-  }
-};
-
-window.jumpToChart = function() {
-  var pricesTab = document.querySelector('.tab[onclick*="prices"]');
-  showTab('prices', pricesTab);
-  var card = document.getElementById('chartCard');
-  if (card && card.scrollIntoView) {
-    requestAnimationFrame(function() { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
-  }
+  if (name === 'prices') renderHistoryDay();
 };
 
 // ===== WEALTH HISTORY / SNAPSHOTS =====
 
 var snapshots = [];
-var wealthChart = null;
-var chartRange = '30';
 var SNAP_MAX = 400; // يدعم سنة كاملة من اللقطات اليومية + أحداث الإيداع والسحب
 
 // حساب "وزن الأصول الخام" بأسعار مرجعية ثابتة
@@ -1626,21 +1599,6 @@ async function loadSnapshots() {
   requestAnimationFrame(function() { renderChart(); });
 }
 
-window.setChartRange = function(r, btnEl) {
-  chartRange = r;
-  document.querySelectorAll('.range-btn').forEach(function(b) {
-    b.classList.remove('active');
-  });
-  if (btnEl) {
-    btnEl.classList.add('active');
-  } else {
-    var match = document.querySelector('.range-btn[data-range="' + r + '"]');
-    if (match) match.classList.add('active');
-  }
-  renderChart();
-};
-
-var pinnedSnapTs = null;
 
 function isGlitchSnapshot(s, prev, next) {
   if (!s || !(s.total > 0)) return true;
@@ -1667,24 +1625,13 @@ function getFilteredSnaps() {
     var next = (i + 1 < snapshots.length) ? snapshots[i + 1] : null;
     if (!isGlitchSnapshot(s, prev, next)) clean.push(s);
   }
-  if (!clean.length) return [];
-  if (chartRange === 'all') return clean;
-  var days = parseInt(chartRange, 10);
-  var cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-  var filtered = clean.filter(function(s) { return s.ts >= cutoff; });
-  if (filtered.length === 0) return clean.slice(-1);
-  if (filtered.length < clean.length) {
-    var idx = clean.indexOf(filtered[0]);
-    if (idx > 0) filtered = [clean[idx - 1]].concat(filtered);
-  }
-  return filtered;
+  return clean;
 }
 
 window.deleteSnapshotByTs = async function(ts) {
   var idx = snapshots.findIndex(function(s) { return s.ts === ts; });
   if (idx === -1) return;
   var removed = snapshots.splice(idx, 1)[0];
-  if (pinnedSnapTs === ts) pinnedSnapTs = null;
   if (curUser && removed._id) {
     try {
       await db.collection('users').doc(curUser.uid)
@@ -1698,381 +1645,83 @@ window.deleteSnapshotByTs = async function(ts) {
   renderChart();
 };
 
-function formatCompactVal(v) {
-  if (v >= 1000000) {
-    return (v / 1000000).toFixed(3).replace(/\.?0+$/, '') + 'M';
-  }
-  if (v >= 1000) {
-    var decimals = v >= 100000 ? 0 : 1;
-    return (v / 1000).toFixed(decimals).replace(/\.0$/, '') + 'K';
-  }
-  return Math.round(v).toLocaleString(locale());
+// ===== إجمالي الثروة في يوم معين =====
+function snapDayKey(s) { return s.dayKey || getLocalDayKey(s.ts); }
+
+function fmtMoney(n) { return Math.round(n).toLocaleString(locale()); }
+
+function fmtDelta(diff, base) {
+  var pct = base > 0 ? (diff / base * 100) : 0;
+  var cls = diff > 0 ? 'chart-delta-up' : diff < 0 ? 'chart-delta-down' : 'chart-delta-neu';
+  var sign = diff > 0 ? '+' : diff < 0 ? '−' : '';
+  return '<span class="chart-delta-txt ' + cls + '">' + sign + fmtMoney(Math.abs(diff)) +
+         ' (' + sign + Math.abs(pct).toFixed(2) + '%)</span>';
 }
 
-function formatAxisVal(v, ySpan) {
-  if (v >= 1000000) {
-    var mDec = ySpan < 50000 ? 3 : ySpan < 250000 ? 2 : 1;
-    return (v / 1000000).toFixed(mDec) + 'M';
-  }
-  if (v >= 1000) {
-    var kDec = ySpan < 10000 ? 1 : 0;
-    return (v / 1000).toFixed(kDec) + 'K';
-  }
-  return Math.round(v);
+function dayLabel(key) {
+  var p = key.split('-');
+  return new Date(+p[0], +p[1] - 1, +p[2]).toLocaleDateString(locale(), { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
-function drawRoundedRect(ctx, x, y, w, h, r) {
-  var rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.lineTo(x + w - rad, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
-  ctx.lineTo(x + w, y + h - rad);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
-  ctx.lineTo(x + rad, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
-  ctx.lineTo(x, y + rad);
-  ctx.quadraticCurveTo(x, y, x + rad, y);
-  ctx.closePath();
-}
+window.renderHistoryDay = function() {
+  var input = document.getElementById('histDate');
+  var out = document.getElementById('histResult');
+  if (!input || !out) return;
 
-// Custom plugin: vertical dashed crosshair + glowing marker + floating white pill callout
-var vaultCrosshairPlugin = {
-  id: 'vaultCrosshair',
-  afterDatasetsDraw: function(chart) {
-    var active = chart.getActiveElements();
-    if (!active || !active.length) return;
-    var item = active[0];
-    var el = item.element;
-    if (!el) return;
+  var snaps = getFilteredSnaps();
+  var todayKey = getLocalDayKey(Date.now());
+  input.max = todayKey;
+  if (snaps.length) input.min = snapDayKey(snaps[0]);
+  if (!input.value) input.value = todayKey;
+  var key = input.value;
 
-    var ctx = chart.ctx;
-    var area = chart.chartArea;
-    var px = el.x;
-    var py = el.y;
-    var rawPt = chart.data.datasets[item.datasetIndex].data[item.index];
-    var val = rawPt && typeof rawPt === 'object' ? rawPt.y : rawPt;
-    if (val === undefined || val === null) return;
+  var live = calcTotals();
+  var liveTotal = (live && gold.g24 > 0) ? Math.round(live.total) : null;
 
-    ctx.save();
-    ctx.direction = 'ltr';
+  // آخر لقطة اتسجلت في اليوم المختار (قيمة نهاية اليوم)
+  var daySnap = null;
+  snaps.forEach(function(s) { if (snapDayKey(s) === key) daySnap = s; });
+  var total = daySnap ? daySnap.total : null;
+  var isLiveToday = false;
+  if (total === null && key === todayKey && liveTotal) { total = liveTotal; isLiveToday = true; }
 
-    // 1. Vertical dashed crosshair line
-    ctx.beginPath();
-    ctx.setLineDash([3, 3]);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
-    ctx.lineWidth = 1.4;
-    ctx.moveTo(px, area.top);
-    ctx.lineTo(px, area.bottom);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // 2. White floating pill callout with pointer
-    var labelText = formatCompactVal(val);
-    ctx.font = '700 13px Arial, sans-serif';
-    var textW = ctx.measureText(labelText).width;
-    var padX = 10;
-    var iconGap = 6;
-    var iconR = 5;
-    var pillW = padX * 2 + textW + iconGap + iconR * 2;
-    var pillH = 28;
-    var gap = 11;
-
-    var placeLeft = (px - gap - pillW) >= (area.left + 2);
-    var pillX = placeLeft ? (px - gap - pillW) : Math.min(px + gap, area.right - pillW - 2);
-    var pillY = Math.max(area.top + 2, Math.min(py - pillH / 2, area.bottom - pillH - 2));
-
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.48)';
-    ctx.shadowBlur = 10;
-    ctx.shadowOffsetY = 3;
-    ctx.fillStyle = '#FFFFFF';
-    drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 8);
-    ctx.fill();
-
-    ctx.shadowColor = 'transparent';
-    var ptrY = Math.max(pillY + 7, Math.min(py, pillY + pillH - 7));
-    ctx.beginPath();
-    if (placeLeft) {
-      ctx.moveTo(pillX + pillW - 1, ptrY - 5);
-      ctx.lineTo(pillX + pillW + 6, ptrY);
-      ctx.lineTo(pillX + pillW - 1, ptrY + 5);
-    } else {
-      ctx.moveTo(pillX + 1, ptrY - 5);
-      ctx.lineTo(pillX - 6, ptrY);
-      ctx.lineTo(pillX + 1, ptrY + 5);
+  if (total === null) {
+    var earlier = null;
+    snaps.forEach(function(s) { if (snapDayKey(s) < key) earlier = s; });
+    var msg = '<div class="stxt" style="text-align:start">' + t('hist_no_snap') + '</div>';
+    if (earlier) {
+      msg += '<div class="stxt" style="text-align:start">' + t('hist_last_before') + ' ' + dayLabel(snapDayKey(earlier)) +
+             ': <b>' + fmtMoney(earlier.total) + '</b> ' + t('currency_egp') + '</div>';
+    } else if (!snaps.length) {
+      msg = '<div class="stxt" style="text-align:start">' + t('chart_no_data') + '</div>';
     }
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = '#141414';
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    ctx.fillText(labelText, pillX + padX, pillY + pillH / 2 + 0.5);
-
-    var iconCx = pillX + pillW - padX - iconR;
-    var iconCy = pillY + pillH / 2;
-    ctx.beginPath();
-    ctx.arc(iconCx, iconCy, iconR, 0, Math.PI * 2);
-    ctx.fillStyle = '#FDFBF5';
-    ctx.fill();
-    ctx.lineWidth = 1.6;
-    ctx.strokeStyle = '#D5B976';
-    ctx.stroke();
-
-    // 3. Point marker on the curve
-    ctx.beginPath();
-    ctx.arc(px, py, 5, 0, Math.PI * 2);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = '#E5C989';
-    ctx.stroke();
-
-    ctx.restore();
+    out.innerHTML = msg;
+    return;
   }
+
+  var prev = null;
+  snaps.forEach(function(s) { if (snapDayKey(s) < key) prev = s; });
+
+  var html = '<div class="chart-headline"><div class="chart-total-val">' + fmtMoney(total) +
+             '</div><span class="stxt">' + t('currency_egp') + '</span></div>';
+  html += '<div class="chart-meta-line">' + dayLabel(key) + '</div>';
+
+  if (prev && prev.total > 0) {
+    html += '<div class="chart-meta-line">' + t('hist_vs_prev') + ' (' + dayLabel(snapDayKey(prev)) + '): ' +
+            fmtDelta(total - prev.total, prev.total) + '</div>';
+  }
+  if (liveTotal && key !== todayKey && total > 0) {
+    html += '<div class="chart-meta-line">' + t('hist_vs_now') + ': ' + fmtDelta(liveTotal - total, total) + '</div>';
+  }
+  if (isLiveToday) html += '<div class="chart-meta-line">' + t('hist_live_note') + '</div>';
+  if (daySnap && (daySnap.event === 'deposit' || daySnap.event === 'withdraw')) {
+    html += '<div class="chart-meta-line">' + t(daySnap.event === 'deposit' ? 'hist_deposit' : 'hist_withdraw') + '</div>';
+  }
+  out.innerHTML = html;
 };
 
-function formatSnapshotMetaHtml(s, first, last, canDelete) {
-  if (!s) {
-    var d0 = new Date(first.ts);
-    var d1 = new Date(last.ts);
-    return d0.toLocaleDateString(locale(), { day:'numeric', month:'short' })
-         + ' — ' + d1.toLocaleDateString(locale(), { day:'numeric', month:'short' });
-  }
-  var ds = new Date(s.ts);
-  var dateStr = ds.toLocaleDateString(locale(), { day:'numeric', month:'short', year:'numeric' })
-              + ' • ' + ds.toLocaleTimeString(locale(), { hour:'2-digit', minute:'2-digit' });
-  var evKey = s.event === 'deposit'  ? 'event_deposit'
-            : s.event === 'withdraw' ? 'event_withdraw'
-            : s.event === 'normal'   ? 'event_normal'
-            : 'event_auto';
-  var out = '<span>' + dateStr + ' | ' + t(evKey) + '</span>';
-  if (canDelete) {
-    out += ' <button type="button" class="chart-del-btn" onclick="deleteSnapshotByTs(' + s.ts + ')">' + t('delete_point') + '</button>';
-  }
-  return out;
-}
-
-function updateChartHeadline(point, first, last, isHover, isPinned) {
-  var totalEl = document.getElementById('chartTotalVal');
-  var badge   = document.getElementById('chartDeltaBadge');
-  var metaEl  = document.getElementById('chartDateRange');
-  if (!totalEl || !badge || !metaEl) return;
-
-  var target = point || last;
-  var diff = target.total - first.total;
-  var pct  = first.total > 0 ? (diff / first.total * 100) : 0;
-  var sign = diff > 0 ? '+' : '';
-  var deltaClass = diff > 0 ? 'chart-delta-up' : diff < 0 ? 'chart-delta-down' : 'chart-delta-neu';
-
-  totalEl.textContent = target.total.toLocaleString(locale()) + ' ' + t('currency_egp');
-  badge.textContent = sign + diff.toLocaleString(locale()) + ' (' + (diff > 0 ? '+' : '') + pct.toFixed(1) + '%)';
-  badge.className = 'chart-delta-txt ' + deltaClass;
-  metaEl.innerHTML = (isHover || isPinned)
-    ? formatSnapshotMetaHtml(target, first, last, !!isPinned)
-    : formatSnapshotMetaHtml(null, first, last, false);
-}
-
-function renderChart() {
-  var canvas     = document.getElementById('wealthChart');
-  var canvasWrap = document.getElementById('chartCanvasWrap');
-  var msgEl      = document.getElementById('chartMsg');
-  var bigNumEl   = document.getElementById('chartBigNum');
-  if (!canvas) return;
-
-  var data = getFilteredSnaps();
-
-  if (data.length === 0) {
-    if (msgEl)      { msgEl.style.display = 'block'; msgEl.textContent = t('chart_no_data'); }
-    if (bigNumEl)   bigNumEl.style.display = 'none';
-    if (canvasWrap) canvasWrap.style.display = 'none';
-    if (wealthChart) { wealthChart.destroy(); wealthChart = null; }
-    return;
-  }
-
-  if (data.length === 1) {
-    var single = data[0];
-    if (bigNumEl) {
-      bigNumEl.style.display = 'block';
-      updateChartHeadline(single, single, single, true, false);
-    }
-    if (msgEl)      { msgEl.style.display = 'block'; msgEl.textContent = t('chart_single_point'); }
-    if (canvasWrap) canvasWrap.style.display = 'none';
-    if (wealthChart) { wealthChart.destroy(); wealthChart = null; }
-    return;
-  }
-
-  if (msgEl)      msgEl.style.display = 'none';
-  if (canvasWrap) canvasWrap.style.display = 'block';
-  if (bigNumEl)   bigNumEl.style.display = 'block';
-
-  var last  = data[data.length - 1];
-  var first = data[0];
-  var pinnedIdx = pinnedSnapTs ? data.findIndex(function(s) { return s.ts === pinnedSnapTs; }) : -1;
-  if (pinnedIdx === -1) pinnedSnapTs = null;
-
-  updateChartHeadline(pinnedIdx >= 0 ? data[pinnedIdx] : last, first, last, pinnedIdx >= 0, pinnedIdx >= 0);
-
-  var points = data.map(function(s) {
-    return { x: s.ts, y: s.total };
-  });
-
-  var dataMin = data[0].total, dataMax = data[0].total;
-  for (var k = 1; k < data.length; k++) {
-    if (data[k].total < dataMin) dataMin = data[k].total;
-    if (data[k].total > dataMax) dataMax = data[k].total;
-  }
-  var ySpan = Math.max(dataMax - dataMin, dataMax * 0.004, 100);
-  var yMin  = Math.max(0, dataMin - ySpan * 0.12);
-  var yMax  = dataMax + ySpan * 0.12;
-
-  var minTs = first.ts;
-  var maxTs = last.ts;
-  var spanMs = Math.max(1, maxTs - minTs);
-  var isShortSpan = spanMs < 36 * 3600 * 1000;
-
-  if (wealthChart) { wealthChart.destroy(); wealthChart = null; }
-  var ctx = canvas.getContext('2d');
-  var grad = ctx.createLinearGradient(0, 0, 0, 185);
-  grad.addColorStop(0,   'rgba(229, 201, 137, 0.30)');
-  grad.addColorStop(0.6, 'rgba(229, 201, 137, 0.10)');
-  grad.addColorStop(1,   'rgba(229, 201, 137, 0.01)');
-
-  var lineColor = '#E5C989';
-
-  var pointColors = data.map(function(s) {
-    if (s.event === 'deposit')  return '#7ED987';
-    if (s.event === 'withdraw') return '#D97875';
-    return 'rgba(0,0,0,0)';
-  });
-  var pointRadius = data.map(function(s) {
-    if (s.event === 'deposit' || s.event === 'withdraw') return 3.5;
-    return 0;
-  });
-
-  wealthChart = new Chart(ctx, {
-    type: 'line',
-    plugins: [vaultCrosshairPlugin],
-    data: {
-      datasets: [{
-        data: points,
-        borderColor: lineColor,
-        borderWidth: 2,
-        backgroundColor: grad,
-        pointBackgroundColor: pointColors,
-        pointBorderColor: pointColors,
-        pointRadius: pointRadius,
-        pointHoverRadius: 0,
-        fill: true,
-        tension: 0
-      }]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: { duration: 240, easing: 'easeOutQuart' },
-      events: ['mousemove', 'mouseout', 'click', 'touchstart', 'touchmove'],
-      interaction: { mode: 'nearest', axis: 'x', intersect: false },
-      onClick: function(evt, elements) {
-        if (elements && elements.length > 0) {
-          var idx = elements[0].index;
-          if (data[idx]) {
-            pinnedSnapTs = (pinnedSnapTs === data[idx].ts) ? null : data[idx].ts;
-            if (pinnedSnapTs) {
-              wealthChart.setActiveElements([{ datasetIndex: 0, index: idx }]);
-              wealthChart.update('none');
-              updateChartHeadline(data[idx], first, last, true, true);
-            } else {
-              wealthChart.setActiveElements([]);
-              wealthChart.update('none');
-              updateChartHeadline(last, first, last, false, false);
-            }
-          }
-        }
-      },
-      onHover: function(evt, elements) {
-        if (pinnedSnapTs) return;
-        if (elements && elements.length > 0) {
-          var idx = elements[0].index;
-          if (data[idx]) updateChartHeadline(data[idx], first, last, true, false);
-        }
-      },
-      plugins: {
-        legend: { display: false },
-        tooltip: { enabled: false }
-      },
-      scales: {
-        x: {
-          type: 'linear',
-          min: minTs,
-          max: maxTs,
-          grid: { display: false, drawBorder: false },
-          border: { display: false },
-          afterBuildTicks: function(axis) {
-            if (spanMs <= 0) return;
-            var tickCount = 3;
-            var out = [];
-            for (var i = 0; i < tickCount; i++) {
-              var ratio = tickCount === 1 ? 0.5 : (0.12 + i * (0.86 / (tickCount - 1)));
-              out.push({ value: Math.round(minTs + spanMs * ratio) });
-            }
-            axis.ticks = out;
-          },
-          ticks: {
-            color: '#A59E8E',
-            font: { size: 10, family: 'Arial' },
-            maxRotation: 0,
-            padding: 6,
-            callback: function(val) {
-              var d = new Date(val);
-              if (isShortSpan) {
-                return d.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
-              }
-              return d.toLocaleDateString(locale(), { day: 'numeric', month: 'long' });
-            }
-          }
-        },
-        y: {
-          display: true,
-          position: 'right',
-          min: yMin,
-          max: yMax,
-          grid: { color: 'rgba(255,255,255,0.07)', drawBorder: false },
-          border: { display: false },
-          ticks: {
-            color: '#A59E8E',
-            font: { size: 10, family: 'Arial' },
-            count: 5,
-            padding: 8,
-            callback: function(v) { return formatAxisVal(v, yMax - yMin); }
-          }
-        }
-      }
-    }
-  });
-
-  if (pinnedIdx >= 0) {
-    wealthChart.setActiveElements([{ datasetIndex: 0, index: pinnedIdx }]);
-    wealthChart.update('none');
-  }
-
-  if (!canvas._crosshairBound) {
-    canvas._crosshairBound = true;
-    var resetHover = function() {
-      if (!wealthChart || pinnedSnapTs) return;
-      var curData = getFilteredSnaps();
-      if (curData.length >= 2) {
-        wealthChart.setActiveElements([]);
-        wealthChart.update('none');
-        updateChartHeadline(curData[curData.length - 1], curData[0], curData[curData.length - 1], false, false);
-      }
-    };
-    canvas.addEventListener('mouseleave', resetHover);
-    canvas.addEventListener('touchend', function() {
-      setTimeout(resetHover, 1600);
-    }, { passive: true });
-  }
-}
+// نفس الاسم القديم عشان باقي الكود اللي بينادي عليه
+function renderChart() { renderHistoryDay(); }
 
 // ===== END WEALTH HISTORY =====
 
