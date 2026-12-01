@@ -1,152 +1,275 @@
-/**
- * Zakat app — Egyptian gold price relay (Cloudflare Worker, free tier)
- * Reads live prices from eDahab and Egyptian Gold sources.
- */
+// Cloudflare Worker — money-zakat
+// الذهب:   market.isagha.com/prices            (عيار 24 / 21)
+// العملات: market.isagha.com/prices/currencies (دولار / ريال)
+// اليورو:  سعر اليورو/دولار (ECB عبر frankfurter) × دولار/جنيه من isagha
+// الاستقرار: timeout + مصادر احتياطية + آخر سعر ناجح محفوظ (Cache API) + فحوصات منطقية
 
-const SOURCES = [
-  { name: 'edahab',            url: 'https://edahabapp.com/',                parse: parseEDahab },
-  { name: 'gold-price-live',  url: 'https://gold-price-live.com/',          parse: parseGoldPriceLive }
-];
+// 'sell' = سعر البيع (نفس الرقم الظاهر في عنوان isagha) | 'buy' = الشراء | 'mid' = المتوسط
+const PRICE_MODE = 'sell';
 
-const REFRESH_AFTER_SEC = 300;   // Scrape every 5 minutes
-const MAX_SOURCE_GAP    = 0.015; // Max gap between sources 1.5%
-const OUNCE_GRAMS       = 31.1035;
+const FRESH_TTL = 60;            // ثانية: نفس الرد يتكرر للمستخدمين لمدة دقيقة (يحمي الموقع المصدر)
+const LAST_GOOD_TTL = 7 * 86400; // آخر سعر ناجح يفضل محفوظ أسبوع
+const TIMEOUT_MS = 7000;
+
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, OPTIONS',
+  'Content-Type': 'application/json; charset=utf-8'
+};
+
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 
 export default {
   async fetch(request, env, ctx) {
-    if (request.method === 'OPTIONS') return new Response(null, { headers: corsHeaders() });
-    try {
-      const data = await getPrices(env);
-      if (!data) return json({ ok: false, error: 'no_source_available' }, 503);
-      return json(data, 200, { 'Cache-Control': 'public, max-age=60' });
-    } catch (e) {
-      return json({ ok: false, error: String(e && e.message || e) }, 500);
+    if (request.method === 'OPTIONS') return new Response(null, { headers: CORS });
+
+    const cache = caches.default;
+    const freshKey = new Request('https://cache.local/money-zakat/fresh');
+    const goodKey  = new Request('https://cache.local/money-zakat/last-good');
+    const force = new URL(request.url).searchParams.has('force');
+
+    if (!force) {
+      const hit = await cache.match(freshKey);
+      if (hit) return withCors(hit);
     }
-  },
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil(refresh(env));
+
+    const lastGood = await readJson(cache, goodKey);
+
+    const [goldR, curR, fxR] = await Promise.allSettled([
+      fetchGold(),
+      fetchCurrencies(),
+      fetchCrossRates()
+    ]);
+
+    const gold = goldR.status === 'fulfilled' ? goldR.value : null;
+    const cur  = curR.status  === 'fulfilled' ? curR.value  : null;
+    const fx   = fxR.status   === 'fulfilled' ? fxR.value   : null;
+
+    // ---- العملات: isagha أولاً، وإلا open.er-api ----
+    let usd = null, sar = null, eur = null;
+    let ratesSource = null;
+    if (cur && cur.USD) {
+      usd = cur.USD; sar = cur.SAR || null; ratesSource = 'isagha';
+    } else if (fx && fx.usdEgp) {
+      usd = { buy: fx.usdEgp, sell: fx.usdEgp }; ratesSource = 'er-api';
+    }
+    if (!sar && fx && fx.usdEgp && fx.usdSar) {
+      const v = fx.usdEgp / fx.usdSar; sar = { buy: v, sell: v };
+    }
+    if (usd && fx && fx.eurUsd) {
+      eur = { buy: usd.buy * fx.eurUsd, sell: usd.sell * fx.eurUsd };
+    }
+
+    const out = {
+      ok: false,
+      gold: null,
+      rates: null,
+      goldDetail: null,
+      ratesDetail: null,
+      asOf: new Date().toISOString(),
+      sourceUpdated: (gold && gold.updatedText) || (cur && cur.updatedText) || null,
+      source: 'isagha',
+      confidence: 'high',
+      stale: false
+    };
+
+    if (gold) {
+      out.gold = { k24: pick(gold.k24), k21: pick(gold.k21) };
+      out.goldDetail = { k24: gold.k24, k21: gold.k21 };
+      if (gold.derived24) out.confidence = 'medium';
+    }
+    if (usd) {
+      out.rates = {
+        USD: round2(pick(usd)),
+        EUR: eur ? round2(pick(eur)) : null,
+        SAR: sar ? round2(pick(sar)) : null
+      };
+      out.ratesDetail = { USD: usd, EUR: eur, SAR: sar, source: ratesSource };
+      if (ratesSource !== 'isagha') out.confidence = 'medium';
+    }
+
+    // ---- أي جزء ناقص يتكمل من آخر سعر ناجح ----
+    if (lastGood) {
+      if (!out.gold && lastGood.gold)   { out.gold = lastGood.gold; out.goldDetail = lastGood.goldDetail; out.stale = true; }
+      if (!out.rates && lastGood.rates) { out.rates = lastGood.rates; out.ratesDetail = lastGood.ratesDetail; out.stale = true; }
+      if (out.rates && lastGood.rates) {
+        for (const k of ['USD', 'EUR', 'SAR']) if (!out.rates[k] && lastGood.rates[k]) out.rates[k] = lastGood.rates[k];
+      }
+    }
+
+    if (!out.gold || !out.rates || !out.rates.USD) {
+      return new Response(JSON.stringify({
+        ok: false,
+        error: 'failed_to_fetch_all_sources',
+        message: 'تعذر الوصول لمصادر الأسعار'
+      }), { status: 503, headers: { ...CORS, 'Cache-Control': 'no-store' } });
+    }
+
+    out.ok = true;
+    if (out.stale) {
+      out.confidence = 'low';
+      out.asOf = (lastGood && lastGood.asOf) || out.asOf;
+    }
+    const body = JSON.stringify(out);
+
+    if (!out.stale) {
+      const fresh = new Response(body, { headers: { ...CORS, 'Cache-Control': `public, max-age=${FRESH_TTL}` } });
+      const good  = new Response(body, { headers: { ...CORS, 'Cache-Control': `public, max-age=${LAST_GOOD_TTL}` } });
+      ctx.waitUntil(Promise.all([cache.put(freshKey, fresh), cache.put(goodKey, good)]));
+    }
+    return new Response(body, { headers: { ...CORS, 'Cache-Control': 'no-store' } });
   }
 };
 
-async function getPrices(env) {
-  const saved = await env.PRICES.get('prices', 'json');
-  const ageSec = saved ? (Date.now() - saved.fetchedAt) / 1000 : Infinity;
-  if (saved && ageSec < REFRESH_AFTER_SEC) return { ...saved, ageSec: Math.round(ageSec) };
+/* ============================ المصادر ============================ */
 
-  const fresh = await refresh(env);
-  if (fresh) return { ...fresh, ageSec: 0 };
+async function fetchGold() {
+  const html = await getText('https://market.isagha.com/prices', {
+    'Accept': 'text/html,application/xhtml+xml',
+    'Accept-Language': 'ar,en;q=0.9',
+    'Referer': 'https://market.isagha.com/'
+  });
+  const text = htmlToText(html);
 
-  if (saved) return { ...saved, ageSec: Math.round(ageSec), stale: true };
+  // الجدول: عيار 24 | بيع | الفجوة | شراء | الفجوة ...
+  let k24 = tableGold(text, 24);
+  let k21 = tableGold(text, 21);
+  let derived24 = false;
+
+  // احتياطي: كروت "سعر الذهب الآن": عيار 21 ▼ شراء X بيع Y
+  if (!k21) k21 = cardGold(text, 21);
+  if (!k24) k24 = cardGold(text, 24);
+
+  if (k21 && !k24) { k24 = scaleGold(k21, 24 / 21); derived24 = true; }
+  if (k24 && !k21) { k21 = scaleGold(k24, 21 / 24); }
+
+  if (!k24 || !k21) throw new Error('isagha gold parse failed');
+
+  // فحص منطقي: 21 لازم يكون قريب من 24×0.875
+  const ratio = k21.sell / k24.sell;
+  if (ratio < 0.84 || ratio > 0.91) throw new Error('isagha gold ratio check failed');
+
+  const u = text.match(/آخر تحديث:\s*([^|]{4,60}?\d{1,2}:\d{2}\s*[صم])/);
+  return { k24, k21, derived24, updatedText: u ? u[1].trim() : null };
+}
+
+function tableGold(text, karat) {
+  const re = new RegExp(
+    'عيار\\s*' + karat + '\\s+(\\d[\\d,]*\\.?\\d*)\\s*ج\\.?\\s*م\\s+(\\d[\\d,]*\\.?\\d*)\\s*ج\\.?\\s*م\\s+(\\d[\\d,]*\\.?\\d*)\\s*ج\\.?\\s*م', 'g');
+  for (const m of text.matchAll(re)) {
+    const a = num(m[1]), gap = num(m[2]), c = num(m[3]);
+    const sell = Math.max(a, c), buy = Math.min(a, c);
+    if (validGold(sell, buy) && gap < buy * 0.2) return { sell, buy };
+  }
   return null;
 }
 
-async function refresh(env) {
-  const data = await buildPrices();
-  if (data) await env.PRICES.put('prices', JSON.stringify(data));
-  return data;
-}
-
-async function buildPrices() {
-  const raw = await Promise.all(SOURCES.map(async (s) => {
-    try {
-      const html = await fetchText(s.url);
-      const r = s.parse(html);
-      return r ? { name: s.name, ...r } : { name: s.name, error: 'parse_failed' };
-    } catch (e) {
-      return { name: s.name, error: String(e && e.message || e) };
-    }
-  }));
-  return combine(raw);
-}
-
-function combine(raw) {
-  const usdRef = (raw.find(r => !r.error && r.usdBank) || {}).usdBank || null;
-  const good = [];
-  const report = [];
-
-  for (const r of raw) {
-    if (r.error) { report.push({ name: r.name, ok: false, why: r.error }); continue; }
-    if (!(r.k24 > 0) || !(r.k21 > 0)) { report.push({ name: r.name, ok: false, why: 'missing_karat' }); continue; }
-    good.push(r);
-    report.push({ name: r.name, ok: true, k21: r.k21, k24: r.k24 });
+function cardGold(text, karat) {
+  const re = new RegExp(
+    'عيار\\s*' + karat + '\\s*[▲▼]?\\s*شراء\\s*(\\d[\\d,]*\\.?\\d*)\\s*ج\\.?\\s*م\\s*بيع\\s*(\\d[\\d,]*\\.?\\d*)\\s*ج\\.?\\s*م', 'g');
+  for (const m of text.matchAll(re)) {
+    const buy = num(m[1]), sell = num(m[2]);
+    if (validGold(sell, buy)) return { sell, buy };
   }
-  if (!good.length) return null;
-
-  const chosen = { k21: good[0].k21, k24: good[0].k24 };
-  const ounce = (good.find(r => r.ounceUsd) || {}).ounceUsd || null;
-
-  return {
-    ok: true,
-    fetchedAt: Date.now(),
-    asOf: new Date().toISOString(),
-    gold: { k21: chosen.k21, k24: chosen.k24 },
-    usdBank: usdRef,
-    ounceUsd: ounce,
-    confidence: 'high',
-    sources: report
-  };
+  return null;
 }
 
-const NUM = '([\\d][\\d,]*(?:\\.\\d+)?)';
-const toNum = (s) => parseFloat(String(s).replace(/,/g, ''));
-const round2 = (n) => Math.round(n * 100) / 100;
+function validGold(sell, buy) {
+  return sell >= buy && sell > 1000 && sell < 100000 && (sell - buy) / sell < 0.08;
+}
+function scaleGold(g, f) { return { sell: g.sell * f, buy: g.buy * f }; }
 
-function toText(html) {
-  return String(html)
+async function fetchCurrencies() {
+  const html = await getText('https://market.isagha.com/prices/currencies', {
+    'Accept': 'text/html,application/xhtml+xml',
+    'Accept-Language': 'ar,en;q=0.9',
+    'Referer': 'https://market.isagha.com/'
+  });
+  const text = htmlToText(html);
+  const out = {
+    USD: tableCur(text, 'الدولار الأمريكي', 10, 300),
+    SAR: tableCur(text, 'الريال السعودي', 2, 80)
+  };
+  if (!out.USD) throw new Error('isagha currency parse failed');
+  const u = text.match(/آخر تحديث:\s*([^|]{4,60}?\d{1,2}:\d{2}\s*[صم])/);
+  out.updatedText = u ? u[1].trim() : null;
+  return out;
+}
+
+function tableCur(text, name, lo, hi) {
+  // صف الجدول: الاسم | بيع | شراء
+  const re1 = new RegExp(name + '\\s+(\\d[\\d,]*\\.?\\d*)\\s*ج\\.?\\s*م\\s+(\\d[\\d,]*\\.?\\d*)\\s*ج\\.?\\s*م', 'g');
+  for (const m of text.matchAll(re1)) {
+    const a = num(m[1]), b = num(m[2]);
+    const sell = Math.max(a, b), buy = Math.min(a, b);
+    if (buy > lo && sell < hi && (sell - buy) / sell < 0.05) return { sell, buy };
+  }
+  // احتياطي: الاسم ▼ شراء X بيع Y
+  const re2 = new RegExp(name + '\\s*[▲▼]?\\s*شراء\\s*(\\d[\\d,]*\\.?\\d*)\\s*ج\\.?\\s*م\\s*بيع\\s*(\\d[\\d,]*\\.?\\d*)\\s*ج\\.?\\s*م', 'g');
+  for (const m of text.matchAll(re2)) {
+    const buy = num(m[1]), sell = num(m[2]);
+    if (buy > lo && sell < hi && sell >= buy) return { sell, buy };
+  }
+  return null;
+}
+
+// اليورو/دولار من ECB (frankfurter) ثم open.er-api — بدون مفاتيح
+async function fetchCrossRates() {
+  const res = { eurUsd: null, usdEgp: null, usdSar: null };
+  try {
+    const j = JSON.parse(await getText('https://api.frankfurter.app/latest?from=EUR&to=USD'));
+    if (j && j.rates && j.rates.USD > 0.5 && j.rates.USD < 2) res.eurUsd = j.rates.USD;
+  } catch (e) {}
+  try {
+    const j = JSON.parse(await getText('https://open.er-api.com/v6/latest/USD'));
+    if (j && j.rates) {
+      if (j.rates.EGP > 10 && j.rates.EGP < 300) res.usdEgp = j.rates.EGP;
+      if (j.rates.SAR > 3 && j.rates.SAR < 4) res.usdSar = j.rates.SAR;
+      if (!res.eurUsd && j.rates.EUR > 0.5 && j.rates.EUR < 2) res.eurUsd = 1 / j.rates.EUR;
+    }
+  } catch (e) {}
+  if (!res.eurUsd && !res.usdEgp) throw new Error('cross rates failed');
+  return res;
+}
+
+/* ============================ أدوات ============================ */
+
+async function getText(url, headers) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  try {
+    const r = await fetch(url, {
+      headers: { 'User-Agent': UA, ...(headers || {}) },
+      signal: ctrl.signal,
+      cf: { cacheTtl: 30, cacheEverything: true }
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + url);
+    return await r.text();
+  } finally { clearTimeout(t); }
+}
+
+function htmlToText(html) {
+  return html
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
-    .replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+    .replace(/&nbsp;|&#160;/g, ' ')
+    .replace(/[\u200e\u200f\u202a-\u202e]/g, '')
+    .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660))
     .replace(/\s+/g, ' ');
 }
 
-function parseEDahab(html) {
-  const t = toText(html);
-  const getKarat = (k) => {
-    const m = t.match(new RegExp('عيار\\s*' + k + '[\\s\\S]*?بيع:\\s*' + NUM + '\\s*جنيه[\\s\\S]*?شراء:\\s*' + NUM + '\\s*جنيه'));
-    return m ? round2((toNum(m[1]) + toNum(m[2])) / 2) : null;
-  };
-
-  const usd = t.match(/الدولار\s*الأمريكي:\s*([\d][\d,]*(?:\.\d+)?)/);
-  const k21 = getKarat('21'), k24 = getKarat('24');
-  
-  if (!k21 || !k24) return null;
-  return { k21, k24, usdBank: usd ? toNum(usd[1]) : null };
+function num(s) { return parseFloat(String(s).replace(/,/g, '')); }
+function round2(n) { return Math.round(n * 100) / 100; }
+function pick(p) {
+  const v = PRICE_MODE === 'buy' ? p.buy : PRICE_MODE === 'mid' ? (p.buy + p.sell) / 2 : p.sell;
+  return Math.round(v * 100) / 100;
 }
-
-function parseGoldPriceLive(html) {
-  const t = toText(html);
-  const row = (k) => {
-    const m = t.match(new RegExp('ذهب\\s*عيار\\s*' + k + '\\s+' + NUM + '\\s*جنيه(?:\\s*مصري)?\\s+' + NUM + '\\s*جنيه'));
-    return m ? round2((toNum(m[1]) + toNum(m[2])) / 2) : null;
-  };
-  const usd = t.match(/الدولار\s*في\s*البنوك\s+([\d][\d,]*(?:\.\d+)?)/);
-  const k21 = row('21'), k24 = row('24');
-  if (!k21 || !k24) return null;
-  return { k21, k24, usdBank: usd ? toNum(usd[1]) : null };
+async function readJson(cache, key) {
+  try { const r = await cache.match(key); return r ? await r.json() : null; } catch (e) { return null; }
 }
-
-async function fetchText(url) {
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Accept-Language': 'ar,en;q=0.8' },
-    signal: AbortSignal.timeout(8000)
-  });
-  if (!res.ok) throw new Error('http_' + res.status);
-  return res.text();
-}
-
-function corsHeaders() {
-  return {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type'
-  };
-}
-
-function json(obj, status = 200, extra = {}) {
-  return new Response(JSON.stringify(obj), {
-    status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', ...corsHeaders(), ...extra }
-  });
+function withCors(resp) {
+  const r = new Response(resp.body, resp);
+  Object.entries(CORS).forEach(([k, v]) => r.headers.set(k, v));
+  return r;
 }
