@@ -1045,6 +1045,7 @@ var LOCAL_MAX_AGE_SEC  = 24*3600;
 
 var priceSrc = null, priceAsOf = null, priceConf = null;
 var workerDiag = '';
+var priceGoldSource = 'isagha';
 
 function loadRatesCache() {
   try {
@@ -1056,7 +1057,7 @@ function loadRatesCache() {
   } catch(e) { return null; }
 }
 function saveRatesCache() {
-  try { localStorage.setItem(RATES_CACHE_KEY, JSON.stringify({ rates: rates, gold: gold, ts: Date.now(), src: priceSrc, asOf: priceAsOf, conf: priceConf })); }
+  try { localStorage.setItem(RATES_CACHE_KEY, JSON.stringify({ rates: rates, gold: gold, ts: Date.now(), src: priceSrc, asOf: priceAsOf, conf: priceConf, diag: workerDiag, gsrc: priceGoldSource })); }
   catch(e) {}
 }
 
@@ -1064,9 +1065,10 @@ window.fetchRates = async function(forceRefresh) {
   var cache = loadRatesCache();
   // لو الـ cache أقدم من 6 ساعات، اجبر refresh بغض النظر عن forceRefresh
   if (cache && (Date.now() - cache.ts) >= RATES_CACHE_FORCE) forceRefresh = true;
-  if (!forceRefresh && cache && (Date.now() - cache.ts) < RATES_CACHE_TTL) {
+  if (!forceRefresh && cache && cache.src !== 'fallback' && (Date.now() - cache.ts) < RATES_CACHE_TTL) {
     rates = cache.rates; gold = cache.gold;
     priceSrc = cache.src || 'calc'; priceAsOf = cache.asOf || null; priceConf = cache.conf || null;
+    workerDiag = cache.diag || ''; priceGoldSource = cache.gsrc || 'isagha';
     updateRatesUI(); updateGoldUI(); renderSourceNote();
     setPriceWarning(false);
     document.getElementById('lastUpd').textContent = t('last_update')+' '+new Date(cache.ts).toLocaleTimeString(locale());
@@ -1091,6 +1093,7 @@ window.fetchRates = async function(forceRefresh) {
       if (local.rates.SAR) rates.SAR = local.rates.SAR;
     }
     if (local.goldStale || local.ratesStale) usedStale = true;
+    priceGoldSource = local.goldSource || 'isagha';
     priceSrc = local.source === 'fallback' ? 'fallback' : 'local';
     priceAsOf = local.asOf;
     priceConf = local.confidence;
@@ -1256,6 +1259,7 @@ async function fetchLocalPrices() {
       try { d = await resp.json(); } catch(e) {}
       if (d && d.ok && d.gold) {
         if (!d.version) workerDiag = 'Worker عندك نسخة قديمة — ارفع worker.js الجديد';
+        else if (d.errors && d.errors.length) workerDiag = 'تنبيه: ' + d.errors.join(' | ');
         return d;
       }
       workerDiag = 'Worker رد HTTP ' + resp.status + (d && d.version ? ' [' + d.version + ']' : ' [نسخة قديمة]') +
@@ -1333,7 +1337,11 @@ function renderSourceNote() {
       when = d.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
     }
     el.className = 'src-note';
-    el.textContent = t('src_local') + (when ? ' — ' + t('last_update') + ' ' + when : '') + (workerDiag ? ' | ' + workerDiag : '');
+    var base = (priceGoldSource === 'golden-circle')
+      ? (currentLang==='ar' ? 'الذهب: Golden Circle (سعر صاغة محلي، فرق بسيط عن iSagha) — الدولار والريال: iSagha — اليورو محسوب'
+                            : 'Gold: Golden Circle (local market, slightly differs from iSagha) — USD & SAR: iSagha — EUR derived')
+      : t('src_local');
+    el.textContent = base + (when ? ' — ' + t('last_update') + ' ' + when : '') + (workerDiag ? ' | ' + workerDiag : '');
   } else if (priceSrc === 'fallback') {
     el.className = 'src-note';
     el.className = 'src-note warn';
