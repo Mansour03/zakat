@@ -23,6 +23,9 @@ export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') return new Response(null, { headers: CORS });
 
+    const url0 = new URL(request.url);
+    if (url0.searchParams.has('debug')) return debugInfo();
+
     const cache = caches.default;
     const freshKey = new Request('https://cache.local/money-zakat/fresh');
     const goodKey  = new Request('https://cache.local/money-zakat/last-good');
@@ -41,6 +44,10 @@ export default {
       fetchCrossRates()
     ]);
 
+    const errors = [];
+    [['gold', goldR], ['currencies', curR], ['crossRates', fxR]].forEach(([n, r]) => {
+      if (r.status === 'rejected') errors.push(n + ': ' + (r.reason && r.reason.message || r.reason));
+    });
     const gold = goldR.status === 'fulfilled' ? goldR.value : null;
     const cur  = curR.status  === 'fulfilled' ? curR.value  : null;
     const fx   = fxR.status   === 'fulfilled' ? fxR.value   : null;
@@ -70,7 +77,10 @@ export default {
       sourceUpdated: (gold && gold.updatedText) || (cur && cur.updatedText) || null,
       source: 'isagha',
       confidence: 'high',
-      stale: false
+      stale: false,
+      goldStale: false,
+      ratesStale: false,
+      errors
     };
 
     if (gold) {
@@ -90,8 +100,8 @@ export default {
 
     // ---- أي جزء ناقص يتكمل من آخر سعر ناجح ----
     if (lastGood) {
-      if (!out.gold && lastGood.gold)   { out.gold = lastGood.gold; out.goldDetail = lastGood.goldDetail; out.stale = true; }
-      if (!out.rates && lastGood.rates) { out.rates = lastGood.rates; out.ratesDetail = lastGood.ratesDetail; out.stale = true; }
+      if (!out.gold && lastGood.gold)   { out.gold = lastGood.gold; out.goldDetail = lastGood.goldDetail; out.stale = true; out.goldStale = true; out.goldAsOf = lastGood.goldAsOf || lastGood.asOf; }
+      if (!out.rates && lastGood.rates) { out.rates = lastGood.rates; out.ratesDetail = lastGood.ratesDetail; out.stale = true; out.ratesStale = true; }
       if (out.rates && lastGood.rates) {
         for (const k of ['USD', 'EUR', 'SAR']) if (!out.rates[k] && lastGood.rates[k]) out.rates[k] = lastGood.rates[k];
       }
@@ -106,10 +116,8 @@ export default {
     }
 
     out.ok = true;
-    if (out.stale) {
-      out.confidence = 'low';
-      out.asOf = (lastGood && lastGood.asOf) || out.asOf;
-    }
+    if (!out.goldStale) out.goldAsOf = out.asOf;
+    if (out.stale) out.confidence = 'low';
     const body = JSON.stringify(out);
 
     if (!out.stale) {
@@ -272,4 +280,22 @@ function withCors(resp) {
   const r = new Response(resp.body, resp);
   Object.entries(CORS).forEach(([k, v]) => r.headers.set(k, v));
   return r;
+}
+
+/* ============================ تشخيص: /?debug=1 ============================ */
+async function debugInfo() {
+  const res = {};
+  for (const [name, url] of [['gold', 'https://market.isagha.com/prices'], ['currencies', 'https://market.isagha.com/prices/currencies']]) {
+    try {
+      const r = await fetch(url, { headers: { 'User-Agent': UA, 'Accept-Language': 'ar,en;q=0.9' } });
+      const html = await r.text();
+      const text = htmlToText(html);
+      const idx = [...text.matchAll(/عيار\s*24|الدولار الأمريكي/g)].slice(0, 4).map(m => text.slice(Math.max(0, m.index - 40), m.index + 220));
+      res[name] = { status: r.status, htmlLength: html.length, textStart: text.slice(0, 200), around: idx };
+    } catch (e) { res[name] = { error: String(e) }; }
+  }
+  try { res.parsedGold = await fetchGold(); } catch (e) { res.parsedGold = 'ERR: ' + e.message; }
+  try { res.parsedCurrencies = await fetchCurrencies(); } catch (e) { res.parsedCurrencies = 'ERR: ' + e.message; }
+  try { res.crossRates = await fetchCrossRates(); } catch (e) { res.crossRates = 'ERR: ' + e.message; }
+  return new Response(JSON.stringify(res, null, 2), { headers: { ...CORS, 'Cache-Control': 'no-store' } });
 }
