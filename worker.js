@@ -26,10 +26,19 @@ export default {
     const url0 = new URL(request.url);
     if (url0.searchParams.has('debug')) return debugInfo();
 
+    // تشغيل يدوي للتسجيل اليومي (للتجربة): ?runSnapshot=<CRON_KEY>
+    if (url0.searchParams.has('runSnapshot')) {
+      if (!env.CRON_KEY || url0.searchParams.get('runSnapshot') !== env.CRON_KEY) {
+        return new Response(JSON.stringify({ ok: false, error: 'forbidden' }), { status: 403, headers: CORS });
+      }
+      const report = await runDailySnapshots(env);
+      return new Response(JSON.stringify(report, null, 2), { headers: { ...CORS, 'Cache-Control': 'no-store' } });
+    }
+
     const cache = caches.default;
     const freshKey = new Request('https://cache.local/money-zakat/fresh');
     const goodKey  = new Request('https://cache.local/money-zakat/last-good');
-    const force = new URL(request.url).searchParams.has('force');
+    const force = url0.searchParams.has('force');
 
     if (!force) {
       const hit = await cache.match(freshKey);
@@ -37,97 +46,210 @@ export default {
     }
 
     const lastGood = await readJson(cache, goodKey);
+    const out = await buildPrices(lastGood);
 
-    const [goldR, curR, fxR] = await Promise.allSettled([
-      fetchGold(),
-      fetchCurrencies(),
-      fetchCrossRates()
-    ]);
-
-    const errors = [];
-    [['gold', goldR], ['currencies', curR], ['crossRates', fxR]].forEach(([n, r]) => {
-      if (r.status === 'rejected') errors.push(n + ': ' + (r.reason && r.reason.message || r.reason));
-    });
-    const gold = goldR.status === 'fulfilled' ? goldR.value : null;
-    const cur  = curR.status  === 'fulfilled' ? curR.value  : null;
-    const fx   = fxR.status   === 'fulfilled' ? fxR.value   : null;
-
-    // ---- العملات: isagha أولاً، وإلا open.er-api ----
-    let usd = null, sar = null, eur = null;
-    let ratesSource = null;
-    if (cur && cur.USD) {
-      usd = cur.USD; sar = cur.SAR || null; ratesSource = 'isagha';
-    } else if (fx && fx.usdEgp) {
-      usd = { buy: fx.usdEgp, sell: fx.usdEgp }; ratesSource = 'er-api';
-    }
-    if (!sar && fx && fx.usdEgp && fx.usdSar) {
-      const v = fx.usdEgp / fx.usdSar; sar = { buy: v, sell: v };
-    }
-    if (usd && fx && fx.eurUsd) {
-      eur = { buy: usd.buy * fx.eurUsd, sell: usd.sell * fx.eurUsd };
-    }
-
-    const out = {
-      ok: false,
-      gold: null,
-      rates: null,
-      goldDetail: null,
-      ratesDetail: null,
-      asOf: new Date().toISOString(),
-      sourceUpdated: (gold && gold.updatedText) || (cur && cur.updatedText) || null,
-      source: 'isagha',
-      confidence: 'high',
-      stale: false,
-      goldStale: false,
-      ratesStale: false,
-      errors
-    };
-
-    if (gold) {
-      out.gold = { k24: pick(gold.k24), k21: pick(gold.k21) };
-      out.goldDetail = { k24: gold.k24, k21: gold.k21 };
-      if (gold.derived24) out.confidence = 'medium';
-    }
-    if (usd) {
-      out.rates = {
-        USD: round2(pick(usd)),
-        EUR: eur ? round2(pick(eur)) : null,
-        SAR: sar ? round2(pick(sar)) : null
-      };
-      out.ratesDetail = { USD: usd, EUR: eur, SAR: sar, source: ratesSource };
-      if (ratesSource !== 'isagha') out.confidence = 'medium';
-    }
-
-    // ---- أي جزء ناقص يتكمل من آخر سعر ناجح ----
-    if (lastGood) {
-      if (!out.gold && lastGood.gold)   { out.gold = lastGood.gold; out.goldDetail = lastGood.goldDetail; out.stale = true; out.goldStale = true; out.goldAsOf = lastGood.goldAsOf || lastGood.asOf; }
-      if (!out.rates && lastGood.rates) { out.rates = lastGood.rates; out.ratesDetail = lastGood.ratesDetail; out.stale = true; out.ratesStale = true; }
-      if (out.rates && lastGood.rates) {
-        for (const k of ['USD', 'EUR', 'SAR']) if (!out.rates[k] && lastGood.rates[k]) out.rates[k] = lastGood.rates[k];
-      }
-    }
-
-    if (!out.gold || !out.rates || !out.rates.USD) {
+    if (!out.ok) {
       return new Response(JSON.stringify({
         ok: false,
         error: 'failed_to_fetch_all_sources',
-        message: 'تعذر الوصول لمصادر الأسعار'
+        message: 'تعذر الوصول لمصادر الأسعار',
+        errors: out.errors
       }), { status: 503, headers: { ...CORS, 'Cache-Control': 'no-store' } });
     }
 
-    out.ok = true;
-    if (!out.goldStale) out.goldAsOf = out.asOf;
-    if (out.stale) out.confidence = 'low';
     const body = JSON.stringify(out);
-
     if (!out.stale) {
       const fresh = new Response(body, { headers: { ...CORS, 'Cache-Control': `public, max-age=${FRESH_TTL}` } });
       const good  = new Response(body, { headers: { ...CORS, 'Cache-Control': `public, max-age=${LAST_GOOD_TTL}` } });
       ctx.waitUntil(Promise.all([cache.put(freshKey, fresh), cache.put(goodKey, good)]));
     }
     return new Response(body, { headers: { ...CORS, 'Cache-Control': 'no-store' } });
+  },
+
+  // Cron Trigger: تسجيل إجمالي ثروة كل مستخدم مرة في اليوم حتى لو ما فتحش التطبيق
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runDailySnapshots(env));
   }
 };
+
+/* ============================ بناء الأسعار ============================ */
+
+async function buildPrices(lastGood) {
+  const [goldR, curR, fxR] = await Promise.allSettled([fetchGold(), fetchCurrencies(), fetchCrossRates()]);
+
+  const errors = [];
+  [['gold', goldR], ['currencies', curR], ['crossRates', fxR]].forEach(([n, r]) => {
+    if (r.status === 'rejected') errors.push(n + ': ' + (r.reason && r.reason.message || r.reason));
+  });
+  const gold = goldR.status === 'fulfilled' ? goldR.value : null;
+  const cur  = curR.status  === 'fulfilled' ? curR.value  : null;
+  const fx   = fxR.status   === 'fulfilled' ? fxR.value   : null;
+
+  let usd = null, sar = null, eur = null, ratesSource = null;
+  if (cur && cur.USD) { usd = cur.USD; sar = cur.SAR || null; ratesSource = 'isagha'; }
+  else if (fx && fx.usdEgp) { usd = { buy: fx.usdEgp, sell: fx.usdEgp }; ratesSource = 'er-api'; }
+  if (!sar && fx && fx.usdEgp && fx.usdSar) { const v = fx.usdEgp / fx.usdSar; sar = { buy: v, sell: v }; }
+  if (usd && fx && fx.eurUsd) eur = { buy: usd.buy * fx.eurUsd, sell: usd.sell * fx.eurUsd };
+
+  const out = {
+    ok: false, gold: null, rates: null, goldDetail: null, ratesDetail: null,
+    asOf: new Date().toISOString(),
+    sourceUpdated: (gold && gold.updatedText) || (cur && cur.updatedText) || null,
+    source: 'isagha', confidence: 'high',
+    stale: false, goldStale: false, ratesStale: false, errors
+  };
+
+  if (gold) {
+    out.gold = { k24: pick(gold.k24), k21: pick(gold.k21) };
+    out.goldDetail = { k24: gold.k24, k21: gold.k21 };
+    if (gold.derived24) out.confidence = 'medium';
+  }
+  if (usd) {
+    out.rates = { USD: round2(pick(usd)), EUR: eur ? round2(pick(eur)) : null, SAR: sar ? round2(pick(sar)) : null };
+    out.ratesDetail = { USD: usd, EUR: eur, SAR: sar, source: ratesSource };
+    if (ratesSource !== 'isagha') out.confidence = 'medium';
+  }
+
+  if (lastGood) {
+    if (!out.gold && lastGood.gold) {
+      out.gold = lastGood.gold; out.goldDetail = lastGood.goldDetail;
+      out.stale = true; out.goldStale = true; out.goldAsOf = lastGood.goldAsOf || lastGood.asOf;
+    }
+    if (!out.rates && lastGood.rates) {
+      out.rates = lastGood.rates; out.ratesDetail = lastGood.ratesDetail; out.stale = true; out.ratesStale = true;
+    }
+    if (out.rates && lastGood.rates) {
+      for (const k of ['USD', 'EUR', 'SAR']) if (!out.rates[k] && lastGood.rates[k]) out.rates[k] = lastGood.rates[k];
+    }
+  }
+
+  if (!out.gold || !out.rates || !out.rates.USD) return out; // ok=false
+  out.ok = true;
+  if (!out.goldStale) out.goldAsOf = out.asOf;
+  if (out.stale) out.confidence = 'low';
+  return out;
+}
+
+/* ============================ التسجيل اليومي (Cron) ============================ */
+// المتطلبات: Secret باسم FIREBASE_SA (JSON الخاص بـ Service Account)، وCRON_KEY اختياري للتجربة اليدوية.
+// الـ Service Account بيتخطى قواعد Firestore، فمفيش تعديل مطلوب في القواعد.
+
+const TIMEZONE = 'Africa/Cairo'; // اليوم بيتحدد بتوقيت القاهرة
+
+function dayKeyInTz(date, tz) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+}
+
+async function runDailySnapshots(env) {
+  const report = { ok: false, created: 0, existed: 0, skippedNoAssets: 0, skippedNoRate: 0, failed: 0, users: 0 };
+  if (!env.FIREBASE_SA) { report.error = 'FIREBASE_SA secret is missing'; return report; }
+
+  let sa;
+  try { sa = JSON.parse(env.FIREBASE_SA); } catch (e) { report.error = 'FIREBASE_SA is not valid JSON'; return report; }
+
+  // أسعار طازجة فقط — لو أي جزء قديم مش بنسجل عشان ما نبوّظش السجل
+  const prices = await buildPrices(null);
+  if (!prices.ok || prices.stale || !prices.gold || !prices.rates || !prices.rates.USD) {
+    report.error = 'prices unavailable, nothing recorded';
+    report.priceErrors = prices.errors;
+    return report;
+  }
+
+  const dayKey = dayKeyInTz(new Date(), TIMEZONE);
+  report.dayKey = dayKey;
+
+  let token;
+  try { token = await getAccessToken(sa); } catch (e) { report.error = 'auth failed: ' + e.message; return report; }
+
+  const base = `https://firestore.googleapis.com/v1/projects/${sa.project_id}/databases/(default)/documents`;
+  const auth = { Authorization: 'Bearer ' + token };
+  let pageToken = '';
+
+  do {
+    const q = new URLSearchParams({ pageSize: '200' });
+    ['g24', 'g21', 'sar', 'usd', 'eur', 'egp'].forEach(f => q.append('mask.fieldPaths', f));
+    if (pageToken) q.set('pageToken', pageToken);
+    const r = await fetch(`${base}/users?${q}`, { headers: auth });
+    if (!r.ok) { report.error = 'list users failed: HTTP ' + r.status; return report; }
+    const j = await r.json();
+
+    for (const d of (j.documents || [])) {
+      report.users++;
+      try {
+        const uid = d.name.split('/').pop();
+        const f = d.fields || {};
+        const a = { g24: fnum(f.g24), g21: fnum(f.g21), sar: fnum(f.sar), usd: fnum(f.usd), eur: fnum(f.eur), egp: fnum(f.egp) };
+
+        // لو عنده عملة بدون سعر متاح، نتخطاه بدل ما نسجل رقم ناقص
+        if ((a.eur > 0 && !prices.rates.EUR) || (a.sar > 0 && !prices.rates.SAR)) { report.skippedNoRate++; continue; }
+
+        const g24val = a.g24 * prices.gold.k24;
+        const gEGP   = g24val + a.g21 * prices.gold.k21;
+        const cEGP   = a.sar * (prices.rates.SAR || 0) + a.usd * prices.rates.USD + a.eur * (prices.rates.EUR || 0) + a.egp;
+        const total  = Math.round(gEGP + cEGP);
+        if (!(total > 0)) { report.skippedNoAssets++; continue; }
+
+        const raw = a.g24 * 6000 + a.g21 * 5250 + a.usd * 50 + a.eur * 55 + a.sar * 13.3 + a.egp; // نفس المرجع في التطبيق
+        const body = { fields: {
+          ts:      { integerValue: String(Date.now()) },
+          dayKey:  { stringValue: dayKey },
+          total:   { integerValue: String(total) },
+          g24val:  { integerValue: String(Math.round(g24val)) },
+          cashval: { integerValue: String(Math.round(cEGP)) },
+          raw:     { doubleValue: raw },
+          event:   { stringValue: 'auto' },
+          source:  { stringValue: 'cron' }
+        } };
+
+        // ID ثابت لكل يوم => لو اتشغلت مرتين مفيش تكرار
+        const cr = await fetch(`${base}/users/${encodeURIComponent(uid)}/snapshots?documentId=${encodeURIComponent('cron-' + dayKey)}`, {
+          method: 'POST',
+          headers: { ...auth, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        if (cr.ok) report.created++;
+        else if (cr.status === 409) report.existed++;
+        else { report.failed++; report.lastError = 'create HTTP ' + cr.status; }
+      } catch (e) { report.failed++; report.lastError = String(e.message || e); }
+    }
+    pageToken = j.nextPageToken || '';
+  } while (pageToken);
+
+  report.ok = true;
+  return report;
+}
+
+function fnum(v) {
+  if (!v) return 0;
+  const n = Number(v.doubleValue !== undefined ? v.doubleValue : v.integerValue);
+  return isFinite(n) && n > 0 ? n : 0;
+}
+
+// OAuth لحساب الخدمة: JWT موقّع RS256 بـ WebCrypto
+async function getAccessToken(sa) {
+  const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const enc = (o) => b64u(new TextEncoder().encode(JSON.stringify(o)));
+  const now = Math.floor(Date.now() / 1000);
+  const unsigned = enc({ alg: 'RS256', typ: 'JWT' }) + '.' + enc({
+    iss: sa.client_email,
+    scope: 'https://www.googleapis.com/auth/datastore',
+    aud: 'https://oauth2.googleapis.com/token',
+    iat: now, exp: now + 3600
+  });
+  const pem = String(sa.private_key).replace(/-----[A-Z ]+-----/g, '').replace(/\s+/g, '');
+  const der = Uint8Array.from(atob(pem), c => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(unsigned));
+  const r = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer') + '&assertion=' + unsigned + '.' + b64u(sig)
+  });
+  if (!r.ok) throw new Error('token HTTP ' + r.status);
+  const j = await r.json();
+  if (!j.access_token) throw new Error('no access_token');
+  return j.access_token;
+}
 
 /* ============================ المصادر ============================ */
 
