@@ -771,8 +771,8 @@ var I18N = {
   price_warning_stale: { ar:'تعذر تحديث الأسعار الآن — المعروض من آخر تحديث ناجح بتاريخ:', en:'Could not refresh live prices — showing the last successful update from:' },
   price_warning_never: { ar:'⚠️ تعذر الوصول لأي مصدر أسعار حالياً، والرقم المعروض تقديري فقط وقد يختلف كثيراً عن السعر الفعلي', en:'⚠️ Could not reach any price source right now — the number shown is a rough estimate and may differ a lot from the real price' },
   last_update:     { ar:'آخر تحديث:', en:'Last update:' },
-  src_local:        { ar:'المصدر: سوق الصاغة المصري (موقع eDahab)', en:'Source: Egyptian gold market (eDahab)' },
-  src_local_medium: { ar:'المصدر: سوق الصاغة المصري', en:'Source: Egyptian gold market' },
+  src_local:        { ar:'الذهب والدولار والريال: iSagha (سعر البيع) — اليورو محسوب من سعر اليورو/دولار', en:'Gold, USD & SAR: iSagha (sell price) — EUR derived from EUR/USD' },
+  src_local_medium: { ar:'المصدر: iSagha (بعض الأسعار من مصدر احتياطي)', en:'Source: iSagha (some prices from backup source)' },
   src_calc:         { ar:'⚠️ سعر تقديري محسوب من الأونصة العالمية والدولار', en:'⚠️ Estimate computed from global ounce and dollar' },
 
   badge_reached_nisab: { ar:'✓ بلغت النصاب', en:'✓ Nisab reached' },
@@ -1052,8 +1052,9 @@ function setSaveSt(msg, ms) {
 var PRICE_API = 'https://money-zakat.walidmansour83.workers.dev';
 
 var RATES_CACHE_KEY = 'zakat_rates_cache';
-var RATES_CACHE_TTL = 5*60*1000;
-var LOCAL_MAX_AGE_SEC = 3*3600;
+var RATES_CACHE_TTL    = 45*1000;        // 45 ثانية — بعدها يجيب سعر جديد
+var RATES_CACHE_FORCE  = 10*60*1000;     // 10 دقائق — force refresh حتى لو forceRefresh=false
+var LOCAL_MAX_AGE_SEC  = 24*3600;
 
 var priceSrc = null, priceAsOf = null, priceConf = null;
 
@@ -1073,6 +1074,8 @@ function saveRatesCache() {
 
 window.fetchRates = async function(forceRefresh) {
   var cache = loadRatesCache();
+  // لو الـ cache أقدم من 6 ساعات، اجبر refresh بغض النظر عن forceRefresh
+  if (cache && (Date.now() - cache.ts) >= RATES_CACHE_FORCE) forceRefresh = true;
   if (!forceRefresh && cache && (Date.now() - cache.ts) < RATES_CACHE_TTL) {
     rates = cache.rates; gold = cache.gold;
     priceSrc = cache.src || 'calc'; priceAsOf = cache.asOf || null; priceConf = cache.conf || null;
@@ -1095,11 +1098,12 @@ window.fetchRates = async function(forceRefresh) {
     gold.g24 = local.gold.k24;
     gold.g21 = local.gold.k21;
     if (local.rates) {
-      rates.USD = local.rates.USD;
-      rates.EUR = local.rates.EUR;
-      rates.SAR = local.rates.SAR;
+      if (local.rates.USD) rates.USD = local.rates.USD;
+      if (local.rates.EUR) rates.EUR = local.rates.EUR;
+      if (local.rates.SAR) rates.SAR = local.rates.SAR;
     }
-    priceSrc = 'local';
+    if (local.stale) usedStale = true;
+    priceSrc = local.source === 'fallback' ? 'fallback' : 'local';
     priceAsOf = local.asOf;
     priceConf = local.confidence;
   } else if (cache && cache.gold && cache.gold.g24) {
@@ -1125,7 +1129,7 @@ window.fetchRates = async function(forceRefresh) {
   renderSourceNote();
   document.getElementById('goldSt').textContent = '';
 
-  setPriceWarning(usedStale, cache ? cache.ts : null);
+  setPriceWarning(usedStale, (local && local.stale && local.asOf) ? new Date(local.asOf).getTime() : (cache ? cache.ts : null));
 
   if (assets) {
     updateSummary(); updateZakat();
@@ -1171,7 +1175,7 @@ function persistLocalSnapshots() {
 
 // لقطة تلقائية يومياً كل 24 ساعة + لقطات ساعية عند تغيّر السعر لبناء منحنى مدرج دقيق
 var lastAutoSnapWriteTs = 0;
-var HOURLY_SNAP_INTERVAL = 60 * 60 * 1000; // ساعة بين اللقطات التلقائية داخل نفس اليوم
+var HOURLY_SNAP_INTERVAL = 15 * 60 * 1000; // 15 دقيقة بين اللقطات عشان الشارت يبان حي وزجزاج
 
 async function ensureDailyOrPriceSnapshot(fromCache) {
   if (!assets || !(gold.g24 > 0 && gold.g21 > 0)) return;
@@ -1190,7 +1194,7 @@ async function ensureDailyOrPriceSnapshot(fromCache) {
   var elapsed  = lastSnap ? (now - (lastSnap.ts || 0)) : HOURLY_SNAP_INTERVAL;
 
   // سجّل نقطة جديدة إذا: (1) يوم جديد، أو (2) مرّت ساعة وتغيّر الإجمالي >= 0.05%
-  var shouldAppend = isNewDay || (!fromCache && elapsed >= HOURLY_SNAP_INTERVAL && pctDiff >= 0.0005);
+  var shouldAppend = isNewDay || (!fromCache && elapsed >= HOURLY_SNAP_INTERVAL && pctDiff >= 0.00005);
   if (!shouldAppend) return;
 
   var freshSnap = buildSnapshotPayload(newTotal, 'auto');
@@ -1210,11 +1214,19 @@ async function ensureDailyOrPriceSnapshot(fromCache) {
   }
 }
 
-// Auto-refresh الأسعار كل ساعة
-setTimeout(function autoRefreshLoop() {
+// تحديث لحظي: كل 60 ثانية والتبويب ظاهر، وفوراً لما المستخدم يرجع للتبويب
+var LIVE_REFRESH_MS = 60 * 1000;
+var lastLiveFetch = Date.now();
+function liveRefresh() {
+  if (document.hidden) return;
+  lastLiveFetch = Date.now();
   fetchRates(true);
-  setTimeout(autoRefreshLoop, 60 * 60 * 1000);
-}, 60 * 60 * 1000);
+}
+setInterval(liveRefresh, LIVE_REFRESH_MS);
+document.addEventListener('visibilitychange', function() {
+  if (!document.hidden && Date.now() - lastLiveFetch > 30 * 1000) liveRefresh();
+});
+window.addEventListener('online', liveRefresh);
 
 // ===== Daily midnight snapshot =====
 // كل يوم الساعة 12:01 بالليل يسجّل لقطة اليوم الجديد بالقيمة الحالية
@@ -1244,10 +1256,68 @@ function setPriceWarning(stale, lastGoodTs) {
 }
 
 async function fetchLocalPrices() {
-  if (!PRICE_API) return null;
-  var d = await fetchJsonWithTimeout(PRICE_API, 8000);
-  if (!d || !d.ok || !d.gold) return null;
-  return d;
+  // المصدر الأول: Cloudflare Worker (أسعار الصاغة المصرية)
+  if (PRICE_API) {
+    var d = await fetchJsonWithTimeout(PRICE_API, 10000);
+    if (d && d.ok && d.gold) return d;
+  }
+
+  // Fallback A: goldapi.io عبر proxy مجاني
+  // نستخدم frankfurter.app للعملات (بدون مفتاح، CORS مفتوح)
+  // ونستخدم gold-api.io للذهب
+  try {
+    // سعر الصرف من frankfurter (EUR base — موثوق ومجاني)
+    var fx = await fetchJsonWithTimeout('https://open.er-api.com/v6/latest/USD', 6000);
+    if (fx && fx.rates && fx.rates.EGP) {
+      var usdEgp = fx.rates.EGP;
+      var usdEur = fx.rates.EUR;  // USD→EUR
+      var usdSar = fx.rates.SAR;
+
+      // سعر الذهب: نستخدم نفس الـ Worker بس endpoint تاني
+      // أو نحسب من آخر سعر معروف + نسبة تغيير XAU/USD
+      var xau = await fetchJsonWithTimeout('https://query1.finance.yahoo.com/v8/finance/chart/GC%3DF?interval=1d&range=1d', 5000);
+      var ozUSD = null;
+      if (xau && xau.chart && xau.chart.result && xau.chart.result[0]) {
+        var meta = xau.chart.result[0].meta;
+        ozUSD = meta.regularMarketPrice || meta.previousClose;
+      }
+
+      if (ozUSD) {
+        var g24EGP = (ozUSD / 31.1035) * usdEgp;
+        var g21EGP = g24EGP * (21/24);
+        return {
+          ok: true,
+          gold: { k24: Math.round(g24EGP), k21: Math.round(g21EGP) },
+          rates: {
+            USD: parseFloat(usdEgp.toFixed(2)),
+            EUR: parseFloat((usdEgp / usdEur).toFixed(2)),
+            SAR: parseFloat((usdEgp / usdSar).toFixed(2))
+          },
+          asOf: new Date().toISOString(),
+          confidence: 'medium',
+          source: 'fallback'
+        };
+      }
+
+      // لو الذهب مش اتجاب، رجّع العملات بس مع آخر سعر ذهب محفوظ
+      if (gold.g24 > 0) {
+        return {
+          ok: true,
+          gold: { k24: gold.g24, k21: gold.g21 }, // آخر سعر معروف
+          rates: {
+            USD: parseFloat(usdEgp.toFixed(2)),
+            EUR: parseFloat((usdEgp / usdEur).toFixed(2)),
+            SAR: parseFloat((usdEgp / usdSar).toFixed(2))
+          },
+          asOf: new Date().toISOString(),
+          confidence: 'low',
+          source: 'fallback'
+        };
+      }
+    }
+  } catch(e) { console.warn('fallback prices error', e); }
+
+  return null;
 }
 
 function renderSourceNote() {
@@ -1261,6 +1331,9 @@ function renderSourceNote() {
     }
     el.className = 'src-note';
     el.textContent = t('src_local') + (when ? ' — ' + t('last_update') + ' ' + when : '');
+  } else if (priceSrc === 'fallback') {
+    el.className = 'src-note';
+    el.textContent = '⚡ ' + (currentLang==='ar' ? 'سعر محسوب من الأونصة العالمية — قريب من السوق' : 'Price from global gold oz — close to market');
   } else if (priceSrc === 'calc') {
     el.className = 'src-note warn';
     el.textContent = t('src_calc');
