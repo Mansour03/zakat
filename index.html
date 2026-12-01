@@ -1102,7 +1102,7 @@ window.fetchRates = async function(forceRefresh) {
       if (local.rates.EUR) rates.EUR = local.rates.EUR;
       if (local.rates.SAR) rates.SAR = local.rates.SAR;
     }
-    if (local.stale) usedStale = true;
+    if (local.goldStale || local.ratesStale) usedStale = true;
     priceSrc = local.source === 'fallback' ? 'fallback' : 'local';
     priceAsOf = local.asOf;
     priceConf = local.confidence;
@@ -1129,7 +1129,7 @@ window.fetchRates = async function(forceRefresh) {
   renderSourceNote();
   document.getElementById('goldSt').textContent = '';
 
-  setPriceWarning(usedStale, (local && local.stale && local.asOf) ? new Date(local.asOf).getTime() : (cache ? cache.ts : null));
+  setPriceWarning(usedStale, (local && local.goldStale && local.goldAsOf) ? new Date(local.goldAsOf).getTime() : (cache ? cache.ts : null));
 
   if (assets) {
     updateSummary(); updateZakat();
