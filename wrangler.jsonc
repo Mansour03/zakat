@@ -1,9 +1,0 @@
-{
-  "name": "money-zakat",
-  "main": "worker.js",
-  "compatibility_date": "2026-11-01",
-  "triggers": {
-    // 20:50 UTC = 22:50 بتوقيت القاهرة (شتاءً) / 23:50 (صيفاً)
-    "crons": ["50 20 * * *"]
-  }
-}
