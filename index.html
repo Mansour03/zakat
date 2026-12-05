@@ -482,6 +482,134 @@ body {
   .app-wrap { max-width: 1400px; }
   .sections-wrap { gap: 1.35rem; grid-template-columns: 1fr 1.35fr 0.95fr; }
 }
+
+/* ===== COMPACT MOBILE: كل تاب يجي في شاشة واحدة بدون سكرول (iPhone Pro Max وما يعادله) ===== */
+@media (max-width: 639px) {
+  .header { padding: 0.45rem 0.8rem 0.4rem; }
+  .header-top { margin-bottom: 0.35rem; }
+  .app-title { font-size: 16px; gap: 5px; }
+  .user-badge { font-size: 10px; margin-top: 0; max-width: 190px; }
+  .hdr-btns { gap: 5px; }
+  .hdr-btn, .lang-btn { padding: 4px 9px; font-size: 10.5px; }
+  .prices-bar { gap: 5px; padding-bottom: 0; }
+  .price-pill { padding: 2px 8px; font-size: 10.5px; gap: 3px; }
+
+  .tabs { padding: 5px 10px; gap: 5px; }
+  .tab { padding: 5px 0; font-size: 12px; border-radius: 9px; }
+
+  .section { padding: 0.5rem 0.6rem 0.7rem; }
+  .card { padding: 0.6rem 0.75rem; margin-bottom: 0.45rem; border-radius: 15px; }
+  .card-title { font-size: 12.5px; margin-bottom: 0.45rem; gap: 6px; }
+  .dot { width: 6px; height: 6px; }
+
+  /* نموذج الأصول */
+  .input-row { gap: 8px; margin-bottom: 6px; }
+  .input-group { gap: 2px; }
+  .input-group label { font-size: 10px; }
+  .input-group input { padding: 6px 10px; font-size: 16px; border-radius: 10px; } /* 16px = iOS ما يعملش zoom */
+  .input-group input[type="date"] { min-height: 34px; }
+  #tab-assets .input-group[style] { margin-bottom: 6px !important; }
+  #tab-assets .input-group .stxt { font-size: 9.5px; line-height: 1.4; margin-top: 1px !important; }
+  .save-btn { padding: 8px; font-size: 13px; margin-top: 2px; border-radius: 10px; }
+  #saveSt { margin-top: 2px; min-height: 0; }
+  #saveSt:empty { display: none; }
+
+  /* ملخص الأصول: 4 مربعات في صف واحد + الإجمالي */
+  #summaryCard .card-title + .summary-grid { grid-template-columns: repeat(4, 1fr); gap: 5px; margin-bottom: 5px; }
+  .summary-grid { gap: 5px; margin-bottom: 5px; }
+  .stat-box { padding: 0.35rem 0.2rem; border-radius: 10px; }
+  .stat-label { font-size: 9.5px; margin-bottom: 1px; }
+  .stat-val { font-size: clamp(12px, 3.5vw, 15px); }
+  .stat-unit { font-size: 9px; margin-top: 0; }
+  .stat-box.hl { padding: 0.45rem 0.8rem; }
+  .stat-box.hl .stat-label { font-size: 11px; }
+  .stat-box.hl .stat-val { font-size: 22px; line-height: 1.15; }
+  .lupd { margin-top: 3px; font-size: 9.5px; }
+
+  /* الأسعار */
+  .gold-row { gap: 8px; margin-bottom: 6px; }
+  .gold-box { padding: 0.45rem; }
+  .karat { font-size: 10.5px; margin-bottom: 1px; }
+  .gprice { font-size: 17px; }
+  .gunit { font-size: 9px; margin-top: 0; }
+  .rate-grid { grid-template-columns: repeat(4, 1fr); gap: 5px; }
+  .rate-box { padding: 0.4rem 0.2rem; align-items: center; text-align: center; gap: 0; }
+  .rflag { font-size: 16px; margin-bottom: 0; }
+  .rcname { font-size: 10px; }
+  .rval { font-size: 13px; align-self: center; }
+  .stxt { font-size: 10px; margin-top: 3px; min-height: 0; line-height: 1.45; }
+  .src-note { font-size: 10px; margin-top: 3px; line-height: 1.45; }
+  .price-warning { font-size: 11px; padding: 6px 9px; margin-top: 5px; }
+  #historyCard .input-group { margin-bottom: 4px !important; }
+  .chart-headline { gap: 6px; padding: 0; }
+  .chart-total-val { font-size: 20px; }
+  .chart-delta-txt { font-size: 12px; }
+  .chart-meta-line { font-size: 10px; padding: 2px 0 0; min-height: 0; }
+
+  /* الزكاة */
+  .zakat-card { padding: 0.7rem 0.8rem; margin-bottom: 0.45rem; }
+  .zbadge { padding: 3px 9px; font-size: 10.5px; margin-bottom: 5px; }
+  .zt { font-size: 14px; margin-bottom: 2px; }
+  .zs { font-size: 11px; line-height: 1.5; margin-top: 1px; }
+  .zamtrow { margin-top: 7px; padding-top: 7px; gap: 5px; }
+  .bar-wrap { margin-top: 6px; padding-top: 6px; }
+  .bar-lbl { font-size: 10px; margin-bottom: 4px; }
+  .bar-track { height: 7px; }
+  .nnote { font-size: 10px; margin-top: 6px; padding: 5px; }
+  #tab-zakat .card div[style*="line-height:1.8"] { font-size: 10.5px !important; line-height: 1.5 !important; }
+}
+
+/* شاشات طويلة (iPhone Pro Max وما يعادله): نرجّع شوية راحة وحجم أكبر طالما فيه مساحة */
+@media (max-width: 639px) and (min-height: 860px) {
+  .header { padding: 0.6rem 0.9rem 0.5rem; }
+  .header-top { margin-bottom: 0.45rem; }
+  .app-title { font-size: 17px; }
+  .price-pill { padding: 3px 9px; font-size: 11px; }
+  .tabs { padding: 6px 12px; }
+  .tab { padding: 7px 0; font-size: 13px; }
+  .section { padding: 0.65rem 0.7rem 0.9rem; }
+  .card { padding: 0.8rem 0.9rem; margin-bottom: 0.6rem; }
+  .card-title { font-size: 13.5px; margin-bottom: 0.65rem; }
+  .input-row { gap: 9px; margin-bottom: 9px; }
+  .input-group label { font-size: 11px; }
+  .input-group input { padding: 8px 11px; }
+  .input-group input[type="date"] { min-height: 38px; }
+  #tab-assets .input-group[style] { margin-bottom: 9px !important; }
+  #tab-assets .input-group .stxt { font-size: 10px; }
+  .save-btn { padding: 11px; font-size: 14px; }
+  #summaryCard .card-title + .summary-grid, .summary-grid { gap: 7px; margin-bottom: 7px; }
+  .stat-box { padding: 0.5rem 0.25rem; }
+  .stat-label { font-size: 10px; margin-bottom: 2px; }
+  .stat-box.hl { padding: 0.65rem 0.9rem; }
+  .stat-box.hl .stat-val { font-size: 24px; }
+  .lupd { margin-top: 5px; font-size: 10px; }
+  .gold-box { padding: 0.6rem; }
+  .gprice { font-size: 19px; }
+  .rate-box { padding: 0.55rem 0.2rem; }
+  .rval { font-size: 14px; }
+  .chart-total-val { font-size: 22px; }
+  .chart-meta-line { font-size: 10.5px; padding-top: 3px; }
+  .zakat-card { padding: 0.9rem; }
+  .zs { font-size: 11.5px; }
+  #tab-zakat .card div[style*="line-height:1.8"] { font-size: 11px !important; line-height: 1.6 !important; }
+}
+
+/* شاشات قصيرة (iPhone SE / Safari بشريط أدوات): ضغط إضافي */
+@media (max-width: 639px) and (max-height: 760px) {
+  .header { padding: 0.35rem 0.7rem 0.3rem; }
+  .header-top { margin-bottom: 0.25rem; }
+  .user-badge { display: none; }
+  .tabs { padding: 4px 10px; }
+  .tab { padding: 4px 0; }
+  .section { padding: 0.4rem 0.5rem 0.5rem; }
+  .card { padding: 0.5rem 0.65rem; margin-bottom: 0.35rem; }
+  .card-title { margin-bottom: 0.35rem; }
+  .input-row { margin-bottom: 4px; gap: 6px; }
+  .input-group input { padding: 4px 9px; }
+  .input-group input[type="date"] { min-height: 30px; }
+  #tab-assets .input-group .stxt { display: none; }
+  .stat-box.hl .stat-val { font-size: 20px; }
+}
 </style>
 </head>
 <body>
